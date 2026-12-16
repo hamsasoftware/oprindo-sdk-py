@@ -26,6 +26,7 @@ CREATED_ASSERTION_LABELS = [
     "c2pa.actions.v2",
     "c2pa.hash.data",
     "c2pa.hash.boxes",
+    "c2pa.hash.bmff.v3",
     "c2pa.thumbnail.claim",
     "c2pa.thumbnail.claim.jpeg",
     "c2pa.thumbnail.claim.png",
@@ -35,13 +36,13 @@ CREATED_ASSERTION_LABELS = [
     "c2pa.thumbnail.ingredient",
 ]
 
-#: Vendored from the C2PA Conformance Program, retrieved 2026-07-28. The
+#: Vendored from the C2PA Conformance Program, retrieved 2026-08-24. The
 #: SHA-256 of each file is pinned so a verdict can always be traced to an exact
 #: revision — these are the bytes Oprindo's own conformance evidence was
 #: produced against.
 TRUST_LIST_FILES = {
-    "C2PA-TRUST-LIST.pem": "b1f399a7235f188a22f3db97992f1cc1417517664600335f9d105a6a7cdb46c1",
-    "C2PA-TSA-TRUST-LIST.pem": "76788c4c36644ee24674f6d63e9ee6f0186c3e25e39ea80da67d1b6f35dbea62",
+    "C2PA-TRUST-LIST.pem": "75cacc98b79ecac33713c7ecfb58d4a0ef383f3c1f886e7409f9e37e8664aea5",
+    "C2PA-TSA-TRUST-LIST.pem": "c688d3555f4a2f1f8d663472bbd37888ff234abdd234c25934c0f9292e4eb5c9",
 }
 
 

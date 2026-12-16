@@ -44,7 +44,7 @@ from oprindo._manifest_store import (  # noqa: E402
     manifest_store_fragments,
     read_manifest_store,
 )
-from oprindo.client import Oprindo, OprindoError  # noqa: E402
+from oprindo.client import Oprindo, OprindoError, _claim_generator  # noqa: E402
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -53,6 +53,54 @@ TINY_JPEG = base64.b64decode(
     "HBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAA"
     "AAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AKp//2Q=="
 )
+
+
+# Synthetic, single-colour images from the worker interoperability suite.
+TINY_WEBP = base64.b64decode(
+    "UklGRjYAAABXRUJQVlA4ICoAAABwAQCdASoHAAUAAgA0JaACdAFAAAD++sQ//0JP/+Js//pNnwiowmkjsAA="
+)
+
+LOSSLESS_WEBP = base64.b64decode(
+    "UklGRhwAAABXRUJQVlA4TA8AAAAvBgABAAcQUcD+ByKi/wEA"
+)
+
+ALPHA_WEBP = base64.b64decode(
+    "UklGRlYAAABXRUJQVlA4WAoAAAAQAAAABgAABAAAQUxQSAoAAAABB1DAiAhERP8DVlA4ICYAAACQAQCdASoH"
+    "AAUAAgA0JYgCdLoAA5gA/vd+L8UApHDnfm+x7McAAA=="
+)
+
+TINY_AVIF = base64.b64decode(
+    "AAAAHGZ0eXBhdmlmAAAAAG1pZjFhdmlmbWlhZgAAANZtZXRhAAAAAAAAACFoZGxyAAAAAAAAAABwaWN0AAAA"
+    "AAAAAAAAAAAAAAAAACJpbG9jAAAAAERAAAEAAQAAAAAA+gABAAAAAAAAACsAAAAjaWluZgAAAAAAAQAAABVp"
+    "bmZlAgAAAAABAABhdjAxAAAAAA5waXRtAAAAAAABAAAAVmlwcnAAAAA4aXBjbwAAAAxhdjFDgUBsAAAAABRp"
+    "c3BlAAAAAAAAAEAAAAAgAAAAEHBpeGkAAAAAAwwMDAAAABZpcG1hAAAAAAAAAAEAAQOBAgMAAAAzbWRhdBIA"
+    "CglYFT/7WgIaDcIyHBlHh4YhiaaaZoAVANyrqX8UDYQ3/77XN0BxZYA="
+)
+
+ALPHA_AVIF = base64.b64decode(
+    "AAAAHGZ0eXBhdmlmAAAAAG1pZjFhdmlmbWlhZgAAAXBtZXRhAAAAAAAAACFoZGxyAAAAAAAAAABwaWN0AAAA"
+    "AAAAAAAAAAAAAAAAADRpbG9jAAAAAERAAAIAAQAAAAABlAABAAAAAAAAACUAAgAAAAABuQABAAAAAAAAABUA"
+    "AAA4aWluZgAAAAAAAgAAABVpbmZlAgAAAAABAABhdjAxAAAAABVpbmZlAgAAAAACAABhdjAxAAAAAA5waXRt"
+    "AAAAAAABAAAAr2lwcnAAAACKaXBjbwAAAAxhdjFDgUBsAAAAABRpc3BlAAAAAAAAABgAAAASAAAAEHBpeGkA"
+    "AAAAAwwMDAAAAAxhdjFDgUB8AAAAAA5waXhpAAAAAAEMAAAAOGF1eEMAAAAAdXJuOm1wZWc6bXBlZ0I6Y2lj"
+    "cDpzeXN0ZW1zOmF1eGlsaWFyeTphbHBoYQAAAAAdaXBtYQAAAAAAAAACAAEDgQIDAAIEhAIFhgAAABppcmVm"
+    "AAAAAAAAAA5hdXhsAAIAAQABAAAAQm1kYXQSAAoJWBEvFrQENBuEMhYZR4eGIYmmmmaAAACLO5tag6GAIZvA"
+    "EgAKBlgRLxY6gDIJGAA44QAJDSxM"
+)
+
+FFMPEG_AVIF = base64.b64decode(
+    "AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUIAAAD5bWV0YQAAAAAAAAAvaGRscgAAAAAAAAAAcGlj"
+    "dAAAAAAAAAAAAAAAAFBpY3R1cmVIYW5kbGVyAAAAAA5waXRtAAAAAAABAAAAHmlsb2MAAAAARAAAAQABAAAA"
+    "AQAAASEAAAAiAAAAKGlpbmYAAAAAAAEAAAAaaW5mZQIAAAAAAQAAYXYwMUNvbG9yAAAAAGppcHJwAAAAS2lw"
+    "Y28AAAAUaXNwZQAAAAAAAAAwAAAAIAAAABBwaXhpAAAAAAMICAgAAAAMYXYxQ4EADAAAAAATY29scm5jbHgA"
+    "AgACAAIAAAAAF2lwbWEAAAAAAAAAAQABBAECgwQAAAAqbWRhdAoKAAAAAqX/Nr5gEDIUEADAAAACgAAACzz8"
+    "u0QBL7ZmtKA="
+)
+
+STILLS = [
+    (TINY_WEBP, "image/webp"), (LOSSLESS_WEBP, "image/webp"), (ALPHA_WEBP, "image/webp"),
+    (TINY_AVIF, "image/avif"), (FFMPEG_AVIF, "image/avif"), (ALPHA_AVIF, "image/avif"),
+]
 
 
 def _tiny_png() -> bytes:
@@ -114,13 +162,14 @@ def _ephemeral_chain():
     No key material is committed to this repository. The recipe mirrors the
     Oprindo development chain exactly, because c2pa-rs enforces a certificate
     profile and reproducing it by hand is a source of false test failures
-    rather than a thing under test: the leaf carries digitalSignature key usage
-    and emailProtection extended key usage, and nothing else.
+    rather than a thing under test. Set key identifiers explicitly because
+    OpenSSL versions differ in which identifiers they add automatically.
     """
     import subprocess
     import tempfile
 
-    d = Path(tempfile.mkdtemp(prefix="oprindo-test-certs-"))
+    tmp = tempfile.TemporaryDirectory(prefix="oprindo-test-certs-")
+    d = Path(tmp.name)
 
     def run(*args: str, **kwargs) -> None:
         subprocess.run(["openssl", *args], check=True, capture_output=True, **kwargs)
@@ -137,7 +186,10 @@ def _ephemeral_chain():
         "req", "-new", "-key", str(d / "leaf.key.pem"), "-sha256",
         "-subj", "/O=Oprindo Test/CN=Oprindo Test Signer", "-out", str(d / "leaf.csr.pem"),
     )
-    (d / "ext.cnf").write_text("keyUsage=digitalSignature\nextendedKeyUsage=emailProtection\n")
+    (d / "ext.cnf").write_text(
+        "subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid:always\n"
+        "keyUsage=digitalSignature\nextendedKeyUsage=emailProtection\n"
+    )
     run(
         "x509", "-req", "-in", str(d / "leaf.csr.pem"), "-CA", str(d / "root.cert.pem"),
         "-CAkey", str(d / "root.key.pem"), "-CAcreateserial", "-sha256", "-days", "180",
@@ -146,6 +198,7 @@ def _ephemeral_chain():
 
     pem = (d / "leaf.cert.pem").read_text() + (d / "root.cert.pem").read_text()
     key = serialization.load_pem_private_key((d / "leaf.key.pem").read_bytes(), password=None)
+    tmp.cleanup()
     return pem, key
 
 
@@ -383,6 +436,152 @@ class CborSpans(unittest.TestCase):
 
         with self.assertRaises(CborError):
             read_head(bytes([0x5F]), 0)  # indefinite-length byte string
+
+
+class PreviewGuards(unittest.TestCase):
+    def test_legacy_and_v2_generator_info(self):
+        self.assertEqual(_claim_generator({"claim_generator": "Original/1"}), "Original/1")
+        self.assertEqual(_claim_generator({"claim_generator_info": [
+            {"name": "App", "version": "2"}, {}, None, {"name": "SDK"}
+        ]}), "App/2 SDK")
+        self.assertIsNone(_claim_generator({"claim_generator_info": None}))
+
+    def setUp(self):
+        self.sdk = Oprindo("opr_test_offline", base_url="https://api.invalid", extended_formats=True)
+        self.sdk._request = lambda *a, **kw: self.fail("unexpected network request")
+
+    def test_opt_in_is_required_even_for_hosted_fallback(self):
+        self.sdk.extended_formats = False
+        for asset, mime in STILLS:
+            with self.assertRaises(OprindoError) as caught:
+                self.sdk.mark(asset, mime, GENERATOR, allow_full_service=True)
+            self.assertEqual(caught.exception.code, "unsupported_format")
+            status = self.sdk.verify(asset, mime)["validation_status"]
+            self.assertEqual(status[0]["code"], "oprindo.unsupportedFormat")
+
+    def test_hosted_fallback_preserves_the_explicit_upload_choice_and_mime(self):
+        from unittest.mock import Mock, patch
+
+        with patch.dict(sys.modules, {"c2pa": None}):
+            for asset, mime in STILLS:
+                request = Mock(return_value=(200, asset, {}))
+                self.sdk._request = request
+                with self.assertRaises(OprindoError) as caught:
+                    self.sdk.mark(asset, mime, GENERATOR)
+                self.assertEqual(caught.exception.code, "content_local_unavailable")
+                request.assert_not_called()
+                result = self.sdk.mark(asset, mime, GENERATOR, allow_full_service=True)
+                self.assertEqual(result.mime_type, mime)
+                self.assertEqual(request.call_args.args[3]["x-oprindo-mime"], mime)
+                request.return_value = (200, b'{"manifest_present":false}', {})
+                self.assertFalse(self.sdk.verify(asset, mime)["manifest_present"])
+                self.assertEqual(request.call_args.args[3]["x-oprindo-mime"], mime)
+
+    def test_rejects_bad_stills_before_any_request(self):
+        def change(b, at, value):
+            return b[:at] + value + b[at + len(value):]
+
+        for b, mime in [
+            (TINY_WEBP, "image/avif"), (TINY_AVIF, "image/webp"),
+            (TINY_WEBP, "image/jpeg"), (TINY_AVIF, "image/png"),
+            (change(ALPHA_WEBP, 20, b"\x12"), "image/webp"),  # animation
+            (change(ALPHA_WEBP, 38, b"\x00"), "image/webp"),  # truncated raw alpha
+            (change(TINY_WEBP, 26, (12001).to_bytes(2, "little")), "image/webp"),
+            (change(TINY_AVIF, 8, b"avis"), "image/avif"),
+            (change(TINY_AVIF, TINY_AVIF.index(b"ispe") + 8, bytes(4)), "image/avif"),
+            (change(TINY_AVIF, TINY_AVIF.index(b"mdat") + 10, b"\x00"), "image/avif"),
+            (TINY_AVIF + b"\x00\x00\x00\x08moov", "image/avif"),
+        ]:
+            with self.subTest(mime=mime), self.assertRaises(OprindoError) as caught:
+                self.sdk.mark(b, mime, GENERATOR, allow_full_service=True)
+            self.assertEqual(caught.exception.code, "asset_unreadable")
+            self.assertEqual(self.sdk.verify(b, mime)["validation_status"][0]["code"],
+                             "oprindo.assetUnreadable")
+
+    def test_truncated_prefixes_never_reach_native_parsing(self):
+        for asset, mime in STILLS:
+            for n in range(len(asset)):
+                with self.assertRaises(OprindoError):
+                    self.sdk._check_format(asset[:n], mime)
+
+
+@unittest.skipUnless(_DEPS, "requires the c2pa extra and cryptography")
+class PreviewConformance(unittest.TestCase):
+    def setUp(self):
+        self.sdk = _LocallySigning("opr_live_test", base_url="https://api.invalid", extended_formats=True)
+
+    def test_local_verify_preserves_sandbox_generator(self):
+        self.sdk.api_key = "opr_test_local"
+        for source, mime in [(TINY_JPEG, "image/jpeg"), (_tiny_png(), "image/png"), *STILLS]:
+            with self.subTest(mime=mime):
+                signed = self.sdk.mark(source, mime, GENERATOR).asset
+                report = self.sdk.verify(signed, mime, allow_hosted=False)
+                self.assertIn("Test Generator (oprindo-sandbox)/1.0.0", report["claim_generator"])
+
+    def test_refuses_oversized_staged_asset_before_signing(self):
+        from unittest.mock import patch
+
+        with patch("oprindo.client.MAX_STILL_BYTES", 1024):
+            for source, mime in STILLS:
+                with self.subTest(mime=mime), self.assertRaises(OprindoError) as caught:
+                    self.sdk.mark(source, mime, GENERATOR)
+                self.assertEqual(caught.exception.code, "payload_too_large")
+                self.assertFalse(hasattr(self.sdk, "last_payload"))
+
+    def test_unreadable_cose_is_a_signing_failure(self):
+        original = self.sdk._json
+
+        def corrupt(method, path, payload=None, auth=True):
+            status, data = original(method, path, payload, auth)
+            if path == "/v1/sign-claim":
+                data["cose_sign1"] = base64.b64encode(bytes(payload["reserve_size"])).decode()
+            return status, data
+
+        self.sdk._json = corrupt
+        with self.assertRaises(OprindoError) as caught:
+            self.sdk.mark(TINY_AVIF, "image/avif", GENERATOR)
+        self.assertEqual(caught.exception.code, "signing_failed")
+
+    def test_signed_stills_preserve_provenance_and_validate_the_correct_binding(self):
+        for source, mime in STILLS:
+            for action in ["c2pa.created", "c2pa.opened"]:
+                with self.subTest(mime=mime, action=action, size=len(source)):
+                    result = self.sdk.mark(source, mime, GENERATOR)
+                    self.assertEqual(result.mime_type, mime)
+                    payload = self.sdk.last_payload
+                    self.assertEqual(payload["claim"]["format"], mime)
+                    self.assertEqual(payload["claim"]["assertions"][0]["data"]["actions"][0]["action"], action)
+                    claim = _active_claim(result.asset, mime)
+                    self.assertEqual(base64.b64decode(payload["claim_bytes_b64"]), claim)
+                    labels = _labels(claim, "created_assertions")
+                    self.assertEqual(labels[0], "c2pa.actions.v2")
+                    self.assertFalse(_labels(claim, "gathered_assertions"))
+                    avif = mime == "image/avif"
+                    self.assertEqual([l for l in labels if l.startswith("c2pa.hash.")],
+                                     ["c2pa.hash.bmff.v3" if avif else "c2pa.hash.data"])
+                    self.assertEqual("c2pa.ingredient.v3" in labels, action == "c2pa.opened")
+                    with c2pa.Reader(mime, io.BytesIO(result.asset)) as reader:
+                        active = json.loads(reader.json())["validation_results"]["activeManifest"]
+                    success = {entry["code"] for entry in active["success"]}
+                    self.assertIn("claimSignature.validated", success)
+                    self.assertIn("assertion.bmffHash.match" if avif else "assertion.dataHash.match", success)
+                    self.assertTrue(self.sdk.verify(result.asset, mime, allow_hosted=False)["manifest_present"])
+                    source = result.asset
+
+    def test_malformed_stores_cannot_be_orphaned_or_signed(self):
+        for asset, mime in [(TINY_WEBP, "image/webp"), (TINY_AVIF, "image/avif")]:
+            signed = self.sdk.mark(asset, mime, GENERATOR).asset
+            [span] = manifest_store_fragments(signed, mime)
+            malformed = bytearray(signed)
+            # Preserve the container and JUMBF description but corrupt its inner box.
+            malformed[span.start + 38:span.end] = bytes(span.end - span.start - 38)
+            with self.subTest(mime=mime):
+                report = self.sdk.verify(bytes(malformed), mime, allow_hosted=False)
+                self.assertTrue(report["manifest_present"])
+                self.assertEqual(report["validation_status"][0]["code"], "oprindo.manifestUnreadable")
+                with self.assertRaises(OprindoError) as caught:
+                    self.sdk.mark(bytes(malformed), mime, GENERATOR)
+                self.assertEqual(caught.exception.code, "asset_unreadable")
 
 
 if __name__ == "__main__":

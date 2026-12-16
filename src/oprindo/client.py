@@ -20,6 +20,8 @@ from base64 import b64decode, b64encode
 from dataclasses import dataclass
 from typing import Any, Optional
 
+from ._still_images import MAX_STILL_BYTES, PREVIEW_TYPES, inspect_still
+
 
 TRAINED_ALGORITHMIC_MEDIA = (
     "http://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia"
@@ -34,6 +36,22 @@ _SANDBOX_MARKER = "oprindo-sandbox"
 #: Instance id given to the parent ingredient, so the inception action can name
 #: what it opened. Any stable value works; it only has to match on both sides.
 PARENT_INGREDIENT_ID = "xmp:iid:oprindo-parent-ingredient"
+
+
+def _claim_generator(manifest: dict[str, Any]) -> str | None:
+    legacy = manifest.get("claim_generator")
+    if isinstance(legacy, str) and legacy:
+        return legacy
+    info = manifest.get("claim_generator_info")
+    if not isinstance(info, list):
+        return None
+    generators = []
+    for item in info:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not item["name"]:
+            continue
+        version = item.get("version")
+        generators.append(f"{item['name']}/{version}" if version else item["name"])
+    return " ".join(generators) or None
 
 
 def _default_actions(has_prior_manifest: bool) -> list[dict[str, Any]]:
@@ -127,9 +145,30 @@ class MarkResult:
 
 
 class Oprindo:
-    def __init__(self, api_key: str, base_url: str = "https://api.oprindo.com"):
+    def __init__(
+        self, api_key: str, base_url: str = "https://api.oprindo.com", *,
+        extended_formats: bool = False,
+    ):
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
+        self.extended_formats = extended_formats
+
+    def _check_format(self, asset: bytes, mime_type: str) -> bool:
+        """Guard preview formats before native reads or any network access.
+
+        True means a local preview-format C2PA store must be readable.
+        """
+        if mime_type in ("image/jpeg", "image/png"):
+            magic = b"\xff\xd8\xff" if mime_type == "image/jpeg" else b"\x89PNG\r\n\x1a\n"
+            if not asset.startswith(magic):
+                raise OprindoError("asset_unreadable", 0, "declared media type mismatch")
+            return False
+        if mime_type not in PREVIEW_TYPES or self.extended_formats is not True:
+            raise OprindoError("unsupported_format", 0)
+        try:
+            return inspect_still(asset, mime_type) is not None
+        except ValueError as exc:
+            raise OprindoError("asset_unreadable", 0, "invalid or unsupported still image") from exc
 
     # -- HTTP ---------------------------------------------------------------
 
@@ -150,7 +189,8 @@ class Oprindo:
             with urllib.request.urlopen(req) as res:  # noqa: S310 (https URLs)
                 return res.status, res.read(), dict(res.headers.items())
         except urllib.error.HTTPError as e:
-            return e.code, e.read(), dict(e.headers.items())
+            with e:
+                return e.code, e.read(), dict(e.headers.items())
 
     def _json(self, method: str, path: str, payload: Any = None, auth: bool = True) -> tuple[int, Any]:
         body = json.dumps(payload).encode() if payload is not None else None
@@ -178,6 +218,7 @@ class Oprindo:
         Content-local when the ``c2pa`` extra is installed. Otherwise raises
         unless ``allow_full_service=True`` (asset bytes are then transmitted).
         """
+        embedded = self._check_format(asset, mime_type)
         gen = dict(generator)
         if self.api_key.startswith("opr_test_") and _SANDBOX_MARKER not in gen.get("name", "").lower():
             gen["name"] = f"{gen['name']} ({_SANDBOX_MARKER})"
@@ -188,7 +229,7 @@ class Oprindo:
             c2pa = None
 
         if c2pa is not None:
-            return self._mark_local(c2pa, asset, mime_type, gen, actions, title)
+            return self._mark_local(c2pa, asset, mime_type, gen, actions, title, embedded)
         if actions is not None:
             # Only the local path inspects the asset, so only it can tell
             # whether the requested action reflects the asset's origin.
@@ -214,6 +255,7 @@ class Oprindo:
         generator: dict[str, str],
         actions: list[dict[str, Any]] | None,
         title: str | None,
+        embedded: bool,
     ) -> MarkResult:
         import io
         import secrets
@@ -221,6 +263,7 @@ class Oprindo:
         from ._claim_order import with_actions_assertion_first
         from ._cbor import cose_payload_span
         from ._manifest_store import (
+            ManifestStoreError,
             manifest_store_fragments,
             read_manifest_store,
             replace_in_store,
@@ -247,6 +290,8 @@ class Oprindo:
         try:
             with c2pa.Context.from_dict(reader_settings()) as ctx:
                 has_prior_manifest = _has_manifest(c2pa, asset, mime_type, ctx)
+                if embedded and not has_prior_manifest:
+                    raise OprindoError("asset_unreadable", 0, "existing manifest is unreadable")
         except OprindoError:
             raise
         except Exception as exc:  # noqa: BLE001 — any read failure is a refusal
@@ -306,15 +351,25 @@ class Oprindo:
                 builder.sign(signer, mime_type, io.BytesIO(asset), out)
 
         signed = out.getvalue()
+        # The COSE replacement preserves the staged length.
+        if mime_type in PREVIEW_TYPES:
+            if len(signed) > MAX_STILL_BYTES:
+                raise OprindoError("payload_too_large", 0, "signed image exceeds 50 MiB")
+            self._check_format(signed, mime_type)
         original = captured.get("claim")
         if original is None:
             raise OprindoError("signing_failed", 502, "the builder did not produce a claim")
         claim = with_actions_assertion_first(original) or original
-        fragments = manifest_store_fragments(signed, mime_type)
-        if not fragments:
-            raise OprindoError("signing_failed", 502, "no manifest store in the staged asset")
-        store = read_manifest_store(signed, fragments)
-        signature = signature_placeholder_span(store, placeholder)
+        # Confirm the staged store can be rewritten before requesting a signature.
+        try:
+            fragments = manifest_store_fragments(signed, mime_type)
+            if not fragments:
+                raise ManifestStoreError("no manifest store in the staged asset")
+            store = read_manifest_store(signed, fragments)
+            store = replace_in_store(store, original, claim)
+            signature = signature_placeholder_span(store, placeholder)
+        except ManifestStoreError as exc:
+            raise OprindoError("signing_failed", 0, str(exc)) from exc
         reserve_size = signature.end - signature.start
         request_claim: dict[str, Any] = {
             "claim_version": 1,
@@ -340,28 +395,37 @@ class Oprindo:
             raise OprindoError("signing_failed", 502, "no valid COSE signature in response") from exc
         if len(cose) != reserve_size:
             raise OprindoError("signing_failed", 502, "COSE signature does not fit the reserved box")
-        store = replace_in_store(store, original, claim)
         store = store[:signature.start] + cose + store[signature.end:]
         signed = write_manifest_store(signed, fragments, store, mime_type)
 
         # Return only a completed, validated asset. A trusted response must
         # include a timestamp that actually validates against the TSA trust list.
-        with c2pa.Context.from_dict(reader_settings()) as ctx:
-            with c2pa.Reader(mime_type, io.BytesIO(signed), context=ctx) as reader:
-                report = json.loads(reader.json())
+        try:
+            with c2pa.Context.from_dict(reader_settings()) as ctx:
+                with c2pa.Reader(mime_type, io.BytesIO(signed), context=ctx) as reader:
+                    report = json.loads(reader.json())
+        except Exception as exc:
+            raise OprindoError("signing_failed", 502, "unreadable signed manifest") from exc
         active = report.get("validation_results", {}).get("activeManifest", {})
         failures = {entry.get("code") for entry in active.get("failure", [])}
         codes = {entry.get("code") for entry in active.get("success", [])}
-        if "claimSignature.validated" not in codes or failures - {"signingCredential.untrusted", "timeStamp.untrusted"}:
+        binding = "assertion.bmffHash.match" if mime_type == "image/avif" else "assertion.dataHash.match"
+        if (report.get("validation_state") == "Invalid"
+                or not report.get("manifests", {}).get(report.get("active_manifest"))
+                or not {"claimSignature.validated", binding} <= codes
+                or failures - {"signingCredential.untrusted", "timeStamp.untrusted"}):
             raise OprindoError("signing_failed", 502, "the completed manifest did not validate")
-        if response.get("trust_state") == "trusted":
-            required = {"signingCredential.trusted", "claimSignature.validated", "timeStamp.trusted", "timeStamp.validated"}
-            if failures or not required <= codes:
+        trust_state = response.get("trust_state")
+        if trust_state not in ("sandbox", "pre_conformance", "trusted"):
+            raise OprindoError("signing_failed", 502, "unknown trust state")
+        if trust_state == "trusted":
+            required = {"signingCredential.trusted", "timeStamp.trusted", "timeStamp.validated"}
+            if failures or not required <= codes or response.get("timestamp_included") is not True:
                 raise OprindoError("signing_failed", 502, "trusted signing requires a validated timestamp and credential")
         return MarkResult(
             asset=signed,
             mime_type=mime_type,
-            trust_state=response.get("trust_state", "unknown"),
+            trust_state=trust_state,
             evidence_id=response.get("evidence_id"),
         )
 
@@ -392,21 +456,40 @@ class Oprindo:
         uses the hosted verify endpoint when ``allow_hosted`` is True.
         """
         try:
+            embedded = self._check_format(asset, mime_type)
+        except OprindoError as exc:
+            code = ("oprindo.unsupportedFormat" if exc.code == "unsupported_format"
+                    else "oprindo.assetUnreadable")
+            return {
+                "manifest_present": False, "claim_generator": None, "assertions": [],
+                "validation_status": [{"code": code}],
+            }
+        unreadable = {
+            "manifest_present": True, "claim_generator": None, "assertions": [],
+            "validation_status": [{"code": "oprindo.manifestUnreadable"}],
+        }
+        try:
             import c2pa  # type: ignore
             import io
+            from ._settings import reader_settings
 
-            reader = c2pa.Reader(mime_type, io.BytesIO(asset))
-            data = json.loads(reader.json())
+            with c2pa.Context.from_dict(reader_settings()) as ctx:
+                with c2pa.Reader(mime_type, io.BytesIO(asset), context=ctx) as reader:
+                    data = json.loads(reader.json())
             active = data.get("manifests", {}).get(data.get("active_manifest") or "", {})
+            if embedded and not active:
+                return unreadable
             return {
                 "manifest_present": bool(active),
-                "claim_generator": active.get("claim_generator"),
+                "claim_generator": _claim_generator(active),
                 "assertions": [a.get("label") for a in active.get("assertions", [])],
                 "validation_status": data.get("validation_status") or [],
             }
         except ImportError:
             pass
         except Exception:
+            if embedded:
+                return unreadable
             return {"manifest_present": False, "claim_generator": None, "assertions": [], "validation_status": []}
         if not allow_hosted:
             raise OprindoError("local_verify_unavailable", 0, "install oprindo[c2pa]")
