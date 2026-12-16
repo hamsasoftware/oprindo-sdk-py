@@ -46,6 +46,45 @@ A trusted result requires both a trusted credential and a validated timestamp.
 Every signature carries an explicit trust state (`sandbox`, `pre_conformance`, or
 `trusted`) — never blurred. Test-key signatures carry a visible sandbox marker.
 
+### Still WebP and AVIF preview
+
+JPEG and PNG remain the default. This source preview adds still WebP and AVIF
+behind `extended_formats=True`. The published 1.0.1 package does not include this
+option. Install the checkout with `python -m pip install ".[c2pa]"` and use an
+isolated test broker with the format preview enabled.
+
+```python
+import os
+from pathlib import Path
+from oprindo import Oprindo
+
+preview = Oprindo(
+    api_key=os.environ["OPRINDO_TEST_KEY"],
+    base_url=os.environ["OPRINDO_PREVIEW_API_BASE"],
+    extended_formats=True,
+)
+for ext in ("webp", "avif"):
+    mime = f"image/{ext}"
+    result = preview.mark(
+        Path(f"generated.{ext}").read_bytes(), mime,
+        generator={"name": "Preview", "version": "1.0.0"},
+    )
+    report = preview.verify(result.asset, mime, allow_hosted=False)
+    print(result.trust_state, report["manifest_present"], report["validation_status"])
+    Path(f"generated.marked.{ext}").write_bytes(result.asset)
+```
+
+The preview supports lossy, lossless and transparent WebP, and single-frame
+AVIF with one local extent per coded item and optional matching alpha. It
+excludes animation, AVIF grids, differently sized thumbnails, extra AV1
+configuration units and auxiliary Merkle boxes. Inputs are limited to 50 MiB,
+12,000 pixels per side and 50 megapixels.
+
+Check `validation_status` even if `manifest_present` is false. Disabled formats
+return `oprindo.unsupportedFormat`. Failed header checks return
+`oprindo.assetUnreadable`. Embedded stores the reader cannot interpret return
+`oprindo.manifestUnreadable` and the SDK refuses to mark them again.
+
 ### Provenance actions
 
 Omit `actions` and the SDK inspects the asset and picks the correct inception
@@ -81,15 +120,14 @@ and certificate validity is judged at the trusted timestamp rather than at
 
 ## Conformance
 
-Output conforms to the requirements the C2PA Conformance Program assessed
-Oprindo against (record `019fa058-c512-7f87-a214-4d8cfbda73ce`, Generator
-Product, Assurance Level 1):
+Oprindo's C2PA record `019fa058-c512-7f87-a214-4d8cfbda73ce` covers JPEG and PNG
+as a Generator Product at Assurance Level 1. The WebP and AVIF preview is outside
+that record. The SDK follows the same rules for all four formats.
 
-- every assertion in the claim's `created_assertions`, with `gathered_assertions`
-  empty;
-- the actions assertion **first** in `created_assertions`;
-- CA and TSA trust lists loaded on the validation and ingredient-ingestion paths;
-- an inception action that reflects origin.
+- Every assertion goes in `created_assertions`. The `gathered_assertions` list stays empty.
+- The actions assertion appears **first** in `created_assertions`.
+- Validation and ingredient ingestion load the CA and TSA trust lists.
+- The inception action reflects the asset's origin.
 
 The second is not reachable through c2pa-rs configuration — it assembles claims
 in a fixed order that never puts actions first when a claim thumbnail or

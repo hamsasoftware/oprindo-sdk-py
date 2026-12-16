@@ -76,6 +76,7 @@ class SdkTest(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.server.shutdown()
+        cls.server.server_close()
 
     def client(self, key: str = "opr_live_" + "a" * 48) -> Oprindo:
         return Oprindo(api_key=key, base_url=self.base)

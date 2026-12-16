@@ -17,6 +17,8 @@ from __future__ import annotations
 import zlib
 from typing import NamedTuple
 
+from ._still_images import PREVIEW_TYPES, inspect_still
+
 JPEG_SOI = 0xD8
 JPEG_SOS = 0xDA
 JPEG_APP11 = 0xEB
@@ -47,6 +49,12 @@ def manifest_store_fragments(asset: bytes, mime_type: str) -> list[StoreFragment
         return _jpeg_fragments(asset)
     if mime_type == "image/png":
         return _png_fragments(asset)
+    if mime_type in PREVIEW_TYPES:
+        try:
+            span = inspect_still(asset, mime_type)
+        except ValueError as exc:
+            raise ManifestStoreError("invalid still image container") from exc
+        return [StoreFragment(*span)] if span else []
     raise ManifestStoreError(f"unsupported media type {mime_type}")
 
 
