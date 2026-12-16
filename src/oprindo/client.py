@@ -20,7 +20,7 @@ from base64 import b64decode, b64encode
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from ._still_images import PREVIEW_TYPES, inspect_still
+from ._still_images import MAX_STILL_BYTES, PREVIEW_TYPES, inspect_still
 
 
 TRAINED_ALGORITHMIC_MEDIA = (
@@ -36,6 +36,22 @@ _SANDBOX_MARKER = "oprindo-sandbox"
 #: Instance id given to the parent ingredient, so the inception action can name
 #: what it opened. Any stable value works; it only has to match on both sides.
 PARENT_INGREDIENT_ID = "xmp:iid:oprindo-parent-ingredient"
+
+
+def _claim_generator(manifest: dict[str, Any]) -> str | None:
+    legacy = manifest.get("claim_generator")
+    if isinstance(legacy, str) and legacy:
+        return legacy
+    info = manifest.get("claim_generator_info")
+    if not isinstance(info, list):
+        return None
+    generators = []
+    for item in info:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not item["name"]:
+            continue
+        version = item.get("version")
+        generators.append(f"{item['name']}/{version}" if version else item["name"])
+    return " ".join(generators) or None
 
 
 def _default_actions(has_prior_manifest: bool) -> list[dict[str, Any]]:
@@ -335,6 +351,11 @@ class Oprindo:
                 builder.sign(signer, mime_type, io.BytesIO(asset), out)
 
         signed = out.getvalue()
+        # The COSE replacement preserves the staged length.
+        if mime_type in PREVIEW_TYPES:
+            if len(signed) > MAX_STILL_BYTES:
+                raise OprindoError("payload_too_large", 0, "signed image exceeds 50 MiB")
+            self._check_format(signed, mime_type)
         original = captured.get("claim")
         if original is None:
             raise OprindoError("signing_failed", 502, "the builder did not produce a claim")
@@ -379,22 +400,32 @@ class Oprindo:
 
         # Return only a completed, validated asset. A trusted response must
         # include a timestamp that actually validates against the TSA trust list.
-        with c2pa.Context.from_dict(reader_settings()) as ctx:
-            with c2pa.Reader(mime_type, io.BytesIO(signed), context=ctx) as reader:
-                report = json.loads(reader.json())
+        try:
+            with c2pa.Context.from_dict(reader_settings()) as ctx:
+                with c2pa.Reader(mime_type, io.BytesIO(signed), context=ctx) as reader:
+                    report = json.loads(reader.json())
+        except Exception as exc:
+            raise OprindoError("signing_failed", 502, "unreadable signed manifest") from exc
         active = report.get("validation_results", {}).get("activeManifest", {})
         failures = {entry.get("code") for entry in active.get("failure", [])}
         codes = {entry.get("code") for entry in active.get("success", [])}
-        if "claimSignature.validated" not in codes or failures - {"signingCredential.untrusted", "timeStamp.untrusted"}:
+        binding = "assertion.bmffHash.match" if mime_type == "image/avif" else "assertion.dataHash.match"
+        if (report.get("validation_state") == "Invalid"
+                or not report.get("manifests", {}).get(report.get("active_manifest"))
+                or not {"claimSignature.validated", binding} <= codes
+                or failures - {"signingCredential.untrusted", "timeStamp.untrusted"}):
             raise OprindoError("signing_failed", 502, "the completed manifest did not validate")
-        if response.get("trust_state") == "trusted":
-            required = {"signingCredential.trusted", "claimSignature.validated", "timeStamp.trusted", "timeStamp.validated"}
-            if failures or not required <= codes:
+        trust_state = response.get("trust_state")
+        if trust_state not in ("sandbox", "pre_conformance", "trusted"):
+            raise OprindoError("signing_failed", 502, "unknown trust state")
+        if trust_state == "trusted":
+            required = {"signingCredential.trusted", "timeStamp.trusted", "timeStamp.validated"}
+            if failures or not required <= codes or response.get("timestamp_included") is not True:
                 raise OprindoError("signing_failed", 502, "trusted signing requires a validated timestamp and credential")
         return MarkResult(
             asset=signed,
             mime_type=mime_type,
-            trust_state=response.get("trust_state", "unknown"),
+            trust_state=trust_state,
             evidence_id=response.get("evidence_id"),
         )
 
@@ -450,7 +481,7 @@ class Oprindo:
                 return unreadable
             return {
                 "manifest_present": bool(active),
-                "claim_generator": active.get("claim_generator"),
+                "claim_generator": _claim_generator(active),
                 "assertions": [a.get("label") for a in active.get("assertions", [])],
                 "validation_status": data.get("validation_status") or [],
             }

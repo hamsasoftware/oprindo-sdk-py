@@ -44,7 +44,7 @@ from oprindo._manifest_store import (  # noqa: E402
     manifest_store_fragments,
     read_manifest_store,
 )
-from oprindo.client import Oprindo, OprindoError  # noqa: E402
+from oprindo.client import Oprindo, OprindoError, _claim_generator  # noqa: E402
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -439,6 +439,13 @@ class CborSpans(unittest.TestCase):
 
 
 class PreviewGuards(unittest.TestCase):
+    def test_legacy_and_v2_generator_info(self):
+        self.assertEqual(_claim_generator({"claim_generator": "Original/1"}), "Original/1")
+        self.assertEqual(_claim_generator({"claim_generator_info": [
+            {"name": "App", "version": "2"}, {}, None, {"name": "SDK"}
+        ]}), "App/2 SDK")
+        self.assertIsNone(_claim_generator({"claim_generator_info": None}))
+
     def setUp(self):
         self.sdk = Oprindo("opr_test_offline", base_url="https://api.invalid", extended_formats=True)
         self.sdk._request = lambda *a, **kw: self.fail("unexpected network request")
@@ -502,6 +509,38 @@ class PreviewGuards(unittest.TestCase):
 class PreviewConformance(unittest.TestCase):
     def setUp(self):
         self.sdk = _LocallySigning("opr_live_test", base_url="https://api.invalid", extended_formats=True)
+
+    def test_local_verify_preserves_sandbox_generator(self):
+        self.sdk.api_key = "opr_test_local"
+        for source, mime in [(TINY_JPEG, "image/jpeg"), (_tiny_png(), "image/png"), *STILLS]:
+            with self.subTest(mime=mime):
+                signed = self.sdk.mark(source, mime, GENERATOR).asset
+                report = self.sdk.verify(signed, mime, allow_hosted=False)
+                self.assertIn("Test Generator (oprindo-sandbox)/1.0.0", report["claim_generator"])
+
+    def test_refuses_oversized_staged_asset_before_signing(self):
+        from unittest.mock import patch
+
+        with patch("oprindo.client.MAX_STILL_BYTES", 1024):
+            for source, mime in STILLS:
+                with self.subTest(mime=mime), self.assertRaises(OprindoError) as caught:
+                    self.sdk.mark(source, mime, GENERATOR)
+                self.assertEqual(caught.exception.code, "payload_too_large")
+                self.assertFalse(hasattr(self.sdk, "last_payload"))
+
+    def test_unreadable_cose_is_a_signing_failure(self):
+        original = self.sdk._json
+
+        def corrupt(method, path, payload=None, auth=True):
+            status, data = original(method, path, payload, auth)
+            if path == "/v1/sign-claim":
+                data["cose_sign1"] = base64.b64encode(bytes(payload["reserve_size"])).decode()
+            return status, data
+
+        self.sdk._json = corrupt
+        with self.assertRaises(OprindoError) as caught:
+            self.sdk.mark(TINY_AVIF, "image/avif", GENERATOR)
+        self.assertEqual(caught.exception.code, "signing_failed")
 
     def test_signed_stills_preserve_provenance_and_validate_the_correct_binding(self):
         for source, mime in STILLS:

@@ -77,8 +77,10 @@ for ext in ("webp", "avif"):
 The preview supports lossy, lossless and transparent WebP, and single-frame
 AVIF with one local extent per coded item and optional matching alpha. It
 excludes animation, AVIF grids, differently sized thumbnails, extra AV1
-configuration units and auxiliary Merkle boxes. Inputs are limited to 50 MiB,
-12,000 pixels per side and 50 megapixels.
+configuration units and auxiliary Merkle boxes. Inputs and signed files must fit
+within 50 MiB, 12,000 pixels per side and 50 megapixels. The local SDK checks the
+size with the manifest in place before requesting a signature. If the result
+would exceed 50 MiB, marking fails with `payload_too_large`.
 
 Check `validation_status` even if `manifest_present` is false. Disabled formats
 return `oprindo.unsupportedFormat`. Failed header checks return
