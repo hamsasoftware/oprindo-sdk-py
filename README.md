@@ -15,10 +15,15 @@ The choice is always yours and always explicit.
 
 ## Install
 
+[Download oprindo-1.1.0-py3-none-any.whl](https://github.com/hamsasoftware/oprindo-sdk-py/releases/download/v1.1.0/oprindo-1.1.0-py3-none-any.whl) into your project directory.
+You can verify the file against the [release checksum](https://github.com/hamsasoftware/oprindo-sdk-py/releases/download/v1.1.0/SHA256SUMS).
+Run the following command from that directory.
+
 ```sh
-pip install "oprindo[c2pa]>=1.1.0"  # content-local marking (recommended)
-pip install oprindo           # stdlib-only: hosted verify + evidence
+python -m pip install --upgrade "./oprindo-1.1.0-py3-none-any.whl[c2pa]"
 ```
+
+For hosted verification and evidence only, omit `[c2pa]`.
 
 ## Mark
 
