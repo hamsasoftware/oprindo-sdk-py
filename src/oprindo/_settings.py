@@ -72,7 +72,7 @@ def _trust_settings() -> dict:
     """
     return {
         "trust": {"verify_trust_list": True, "trust_anchors": trust_anchors()},
-        "verify": {"verify_trust": True, "verify_timestamp_trust": True},
+        "verify": {"remote_manifest_fetch": False, "verify_trust": True, "verify_timestamp_trust": True},
     }
 
 

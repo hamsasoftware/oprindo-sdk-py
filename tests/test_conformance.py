@@ -438,7 +438,7 @@ class CborSpans(unittest.TestCase):
             read_head(bytes([0x5F]), 0)  # indefinite-length byte string
 
 
-class PreviewGuards(unittest.TestCase):
+class StillImageGuards(unittest.TestCase):
     def test_legacy_and_v2_generator_info(self):
         self.assertEqual(_claim_generator({"claim_generator": "Original/1"}), "Original/1")
         self.assertEqual(_claim_generator({"claim_generator_info": [
@@ -447,10 +447,10 @@ class PreviewGuards(unittest.TestCase):
         self.assertIsNone(_claim_generator({"claim_generator_info": None}))
 
     def setUp(self):
-        self.sdk = Oprindo("opr_test_offline", base_url="https://api.invalid", extended_formats=True)
+        self.sdk = Oprindo("opr_test_offline", base_url="https://api.invalid")
         self.sdk._request = lambda *a, **kw: self.fail("unexpected network request")
 
-    def test_opt_in_is_required_even_for_hosted_fallback(self):
+    def test_opt_out_also_disables_hosted_fallback(self):
         self.sdk.extended_formats = False
         for asset, mime in STILLS:
             with self.assertRaises(OprindoError) as caught:
@@ -506,9 +506,30 @@ class PreviewGuards(unittest.TestCase):
 
 
 @unittest.skipUnless(_DEPS, "requires the c2pa extra and cryptography")
-class PreviewConformance(unittest.TestCase):
+class StillImageConformance(unittest.TestCase):
     def setUp(self):
-        self.sdk = _LocallySigning("opr_live_test", base_url="https://api.invalid", extended_formats=True)
+        self.sdk = _LocallySigning("opr_live_test", base_url="https://api.invalid")
+
+    def test_separate_parents_link_to_their_own_opened_actions(self):
+        ids = set()
+        for source, mime in [(TINY_JPEG, "image/jpeg"), (_tiny_png(), "image/png"), *STILLS]:
+            with self.subTest(mime=mime):
+                parent = self.sdk.mark(source, mime, GENERATOR)
+                child = self.sdk.mark(parent.asset, mime, GENERATOR, actions=[
+                    {"action": "c2pa.opened", "softwareAgent": GENERATOR["name"]},
+                ])
+                with c2pa.Reader(mime, io.BytesIO(child.asset)) as reader:
+                    report = json.loads(reader.json())
+                active = report["manifests"][report["active_manifest"]]
+                self.assertEqual(self.sdk.last_payload["claim"]["instance_id"], active["instance_id"])
+                identifier = active["ingredients"][0]["instance_id"]
+                self.assertTrue(identifier)
+                self.assertNotIn(identifier, ids)
+                ids.add(identifier)
+                data = next(a["data"] for a in active["assertions"] if a["label"].startswith("c2pa.actions"))
+                self.assertIs(data["allActionsIncluded"], False)
+                self.assertEqual(data["actions"][0]["softwareAgent"]["name"], GENERATOR["name"])
+                self.assertEqual(len(data["actions"][0]["parameters"]["ingredients"]), 1)
 
     def test_local_verify_preserves_sandbox_generator(self):
         self.sdk.api_key = "opr_test_local"
@@ -553,6 +574,8 @@ class PreviewConformance(unittest.TestCase):
                     self.assertEqual(payload["claim"]["assertions"][0]["data"]["actions"][0]["action"], action)
                     claim = _active_claim(result.asset, mime)
                     self.assertEqual(base64.b64decode(payload["claim_bytes_b64"]), claim)
+                    field = map_value_spans(claim, 0)["instanceID"]
+                    self.assertEqual(payload["claim"]["instance_id"], read_text_string(claim, field.start))
                     labels = _labels(claim, "created_assertions")
                     self.assertEqual(labels[0], "c2pa.actions.v2")
                     self.assertFalse(_labels(claim, "gathered_assertions"))

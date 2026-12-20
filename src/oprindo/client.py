@@ -15,12 +15,11 @@ import json
 import urllib.error
 import urllib.parse
 import urllib.request
-import uuid
 from base64 import b64decode, b64encode
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from ._still_images import MAX_STILL_BYTES, PREVIEW_TYPES, inspect_still
+from ._still_images import MAX_STILL_BYTES, EXTENDED_TYPES, inspect_still
 
 
 TRAINED_ALGORITHMIC_MEDIA = (
@@ -33,9 +32,8 @@ DEFAULT_ACTIONS = [
 
 _SANDBOX_MARKER = "oprindo-sandbox"
 
-#: Instance id given to the parent ingredient, so the inception action can name
-#: what it opened. Any stable value works; it only has to match on both sides.
-PARENT_INGREDIENT_ID = "xmp:iid:oprindo-parent-ingredient"
+# A builder-local reference leaves the parent's instance ID to the native library.
+PARENT_INGREDIENT_LABEL = "oprindo-parent"
 
 
 def _claim_generator(manifest: dict[str, Any]) -> str | None:
@@ -107,7 +105,7 @@ def _resolve_actions(
                 0,
                 "c2pa.opened requested but this asset carries no prior manifest to open",
             )
-        resolved.append({**action, "parameters": {"ingredientIds": [PARENT_INGREDIENT_ID]}})
+        resolved.append({**action, "parameters": {"ingredientIds": [PARENT_INGREDIENT_LABEL]}})
     return resolved
 
 
@@ -147,23 +145,23 @@ class MarkResult:
 class Oprindo:
     def __init__(
         self, api_key: str, base_url: str = "https://api.oprindo.com", *,
-        extended_formats: bool = False,
+        extended_formats: bool = True,
     ):
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
         self.extended_formats = extended_formats
 
     def _check_format(self, asset: bytes, mime_type: str) -> bool:
-        """Guard preview formats before native reads or any network access.
+        """Guard WebP and AVIF before native reads or any network access.
 
-        True means a local preview-format C2PA store must be readable.
+        True means a local WebP or AVIF C2PA store must be readable.
         """
         if mime_type in ("image/jpeg", "image/png"):
             magic = b"\xff\xd8\xff" if mime_type == "image/jpeg" else b"\x89PNG\r\n\x1a\n"
             if not asset.startswith(magic):
                 raise OprindoError("asset_unreadable", 0, "declared media type mismatch")
             return False
-        if mime_type not in PREVIEW_TYPES or self.extended_formats is not True:
+        if mime_type not in EXTENDED_TYPES or self.extended_formats is not True:
             raise OprindoError("unsupported_format", 0)
         try:
             return inspect_still(asset, mime_type) is not None
@@ -261,7 +259,7 @@ class Oprindo:
         import secrets
 
         from ._claim_order import with_actions_assertion_first
-        from ._cbor import cose_payload_span
+        from ._cbor import cose_payload_span, map_value_spans, read_text_string
         from ._manifest_store import (
             ManifestStoreError,
             manifest_store_fragments,
@@ -318,12 +316,22 @@ class Oprindo:
             captured["claim"] = data[payload.start : payload.end]
             return placeholder
 
+        embedded_actions = []
+        for action in resolved:
+            embedded = dict(action)
+            agent = embedded.pop("softwareAgent", None)
+            if isinstance(agent, str) and agent.strip():
+                embedded["softwareAgent"] = {"name": agent}
+            embedded_actions.append(embedded)
+
         manifest: dict[str, Any] = {
             "claim_generator_info": [
                 {"name": generator["name"], "version": generator["version"]}
             ],
             "format": mime_type,
-            "assertions": [{"label": "c2pa.actions", "data": {"actions": resolved}}],
+            "assertions": [{"label": "c2pa.actions", "data": {
+                "allActionsIncluded": False, "actions": embedded_actions,
+            }}],
         }
         if title:
             manifest["title"] = title
@@ -342,7 +350,7 @@ class Oprindo:
                             {
                                 "title": "source asset",
                                 "relationship": "parentOf",
-                                "instance_id": PARENT_INGREDIENT_ID,
+                                "label": PARENT_INGREDIENT_LABEL,
                             }
                         ),
                         mime_type,
@@ -352,7 +360,7 @@ class Oprindo:
 
         signed = out.getvalue()
         # The COSE replacement preserves the staged length.
-        if mime_type in PREVIEW_TYPES:
+        if mime_type in EXTENDED_TYPES:
             if len(signed) > MAX_STILL_BYTES:
                 raise OprindoError("payload_too_large", 0, "signed image exceeds 50 MiB")
             self._check_format(signed, mime_type)
@@ -371,9 +379,13 @@ class Oprindo:
         except ManifestStoreError as exc:
             raise OprindoError("signing_failed", 0, str(exc)) from exc
         reserve_size = signature.end - signature.start
+        field = map_value_spans(claim, 0).get("instanceID")
+        instance_id = field and read_text_string(claim, field.start)
+        if not instance_id:
+            raise OprindoError("signing_failed", 0, "missing claim instance ID")
         request_claim: dict[str, Any] = {
             "claim_version": 1,
-            "instance_id": f"xmp:iid:{uuid.uuid4()}",
+            "instance_id": instance_id,
             "format": mime_type,
             "claim_generator_info": generator,
             "assertions": [{"label": "c2pa.actions", "data": {"actions": resolved}}],

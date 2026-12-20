@@ -16,7 +16,7 @@ The choice is always yours and always explicit.
 ## Install
 
 ```sh
-pip install "oprindo[c2pa]>=1.0.1"  # content-local marking (recommended)
+pip install "oprindo[c2pa]>=1.1.0"  # content-local marking (recommended)
 pip install oprindo           # stdlib-only: hosted verify + evidence
 ```
 
@@ -37,7 +37,7 @@ with open("generated.marked.jpg", "wb") as f:
 print(result.trust_state, result.evidence_id)
 ```
 
-Version 1.0.1 sends the actual claim to the broker and embeds its complete
+Since version 1.0.1, the SDK sends the actual claim to the broker and embeds its complete
 COSE signature, including the signing certificate and timestamp. The SDK
 validates the completed asset before returning it. Production rejects the
 older digest-only signing flow with `claim_bytes_required`; upgrade from 1.0.0.
@@ -46,35 +46,32 @@ A trusted result requires both a trusted credential and a validated timestamp.
 Every signature carries an explicit trust state (`sandbox`, `pre_conformance`, or
 `trusted`) — never blurred. Test-key signatures carry a visible sandbox marker.
 
-### Still WebP and AVIF preview
+### Still WebP and AVIF
 
-JPEG and PNG remain the default. This source preview adds still WebP and AVIF
-behind `extended_formats=True`. The published 1.0.1 package does not include this
-option. Install the checkout with `python -m pip install ".[c2pa]"` and use an
-isolated test broker with the format preview enabled.
+Version 1.1.0 enables all four formats by default. Use `extended_formats=False`
+to limit a client to JPEG and PNG. Try both new formats with a sandbox key.
 
 ```python
 import os
 from pathlib import Path
 from oprindo import Oprindo
 
-preview = Oprindo(
-    api_key=os.environ["OPRINDO_TEST_KEY"],
-    base_url=os.environ["OPRINDO_PREVIEW_API_BASE"],
-    extended_formats=True,
-)
+api_key = os.environ["OPRINDO_API_KEY"]
+if not api_key.startswith("opr_test_"):
+    raise ValueError("Set a sandbox API key")
+client = Oprindo(api_key=api_key)
 for ext in ("webp", "avif"):
     mime = f"image/{ext}"
-    result = preview.mark(
+    result = client.mark(
         Path(f"generated.{ext}").read_bytes(), mime,
-        generator={"name": "Preview", "version": "1.0.0"},
+        generator={"name": "Sandbox demo", "version": "1.0.0"},
     )
-    report = preview.verify(result.asset, mime, allow_hosted=False)
+    report = client.verify(result.asset, mime, allow_hosted=False)
     print(result.trust_state, report["manifest_present"], report["validation_status"])
     Path(f"generated.marked.{ext}").write_bytes(result.asset)
 ```
 
-The preview supports lossy, lossless and transparent WebP, and single-frame
+The SDK supports lossy, lossless and transparent WebP, and single-frame
 AVIF with one local extent per coded item and optional matching alpha. It
 excludes animation, AVIF grids, differently sized thumbnails, extra AV1
 configuration units and auxiliary Merkle boxes. Inputs and signed files must fit
@@ -122,9 +119,13 @@ and certificate validity is judged at the trusted timestamp rather than at
 
 ## Conformance
 
-Oprindo's C2PA record `019fa058-c512-7f87-a214-4d8cfbda73ce` covers JPEG and PNG
-as a Generator Product at Assurance Level 1. The WebP and AVIF preview is outside
-that record. The SDK follows the same rules for all four formats.
+The hosted Oprindo 1.1.0 service is listed as a Generator Product at Assurance
+Level 1 in the [C2PA Conforming Products List](https://spec.c2pa.org/conformance-explorer/)
+under record `01a28171-10ad-729f-9d5f-7336a9b94b80`. The assessment covers generation
+and validation of embedded credentials in JPEG, PNG, still WebP and single-image
+AVIF. It applies to the hosted backend. This SDK has no separate certification.
+
+For content-local marking the SDK applies the following controls.
 
 - Every assertion goes in `created_assertions`. The `gathered_assertions` list stays empty.
 - The actions assertion appears **first** in `created_assertions`.

@@ -17,7 +17,7 @@ from __future__ import annotations
 import zlib
 from typing import NamedTuple
 
-from ._still_images import PREVIEW_TYPES, inspect_still
+from ._still_images import EXTENDED_TYPES, inspect_still
 
 JPEG_SOI = 0xD8
 JPEG_SOS = 0xDA
@@ -49,7 +49,7 @@ def manifest_store_fragments(asset: bytes, mime_type: str) -> list[StoreFragment
         return _jpeg_fragments(asset)
     if mime_type == "image/png":
         return _png_fragments(asset)
-    if mime_type in PREVIEW_TYPES:
+    if mime_type in EXTENDED_TYPES:
         try:
             span = inspect_still(asset, mime_type)
         except ValueError as exc:
