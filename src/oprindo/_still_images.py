@@ -1,4 +1,4 @@
-"""Bounded header checks and exact writable C2PA spans for preview still images.
+"""Bounded header checks and exact writable C2PA spans for WebP and AVIF still images.
 
 Only inspect declared fields. A plausible UUID or chunk name in pixels, XMP
 or a thumbnail must not become a writable span. The native SDK validates the
@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
-PREVIEW_TYPES = ("image/webp", "image/avif")
+EXTENDED_TYPES = ("image/webp", "image/avif")
 MAX_STILL_BYTES = 50 * 1024 * 1024
 _C2PA = bytes.fromhex("d8fec3d61b0e483c92975828877ec481")
 _STORE = bytes.fromhex("6332706100110010800000aa00389b71")
@@ -298,5 +298,5 @@ def _avif(b: bytes) -> tuple[int, int] | None:
 
 def inspect_still(asset: bytes, mime_type: str) -> tuple[int, int] | None:
     """Return an embedded store span or None. Malformed assets raise ValueError."""
-    _check(mime_type in PREVIEW_TYPES and len(asset) <= MAX_STILL_BYTES)
+    _check(mime_type in EXTENDED_TYPES and len(asset) <= MAX_STILL_BYTES)
     return _webp(asset) if mime_type == "image/webp" else _avif(asset)

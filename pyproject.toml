@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "oprindo"
-version = "1.0.1"
+version = "1.1.0"
 description = "Oprindo SDK - C2PA signing identity and implementation evidence for generative-AI providers. Content-local by default."
 readme = "README.md"
 license = { text = "Apache-2.0" }
@@ -23,7 +23,7 @@ c2pa = ["c2pa-python>=0.37.2,<0.38"]
 
 [project.urls]
 Homepage = "https://oprindo.com"
-Repository = "https://github.com/hexrift/oprindo-sdk-py"
+Repository = "https://github.com/hamsasoftware/oprindo-sdk-py"
 Documentation = "https://oprindo.com/guide"
 
 [tool.setuptools.packages.find]
