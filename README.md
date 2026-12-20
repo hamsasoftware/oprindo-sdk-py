@@ -15,15 +15,24 @@ The choice is always yours and always explicit.
 
 ## Install
 
-[Download oprindo-1.1.0-py3-none-any.whl](https://github.com/hamsasoftware/oprindo-sdk-py/releases/download/v1.1.0/oprindo-1.1.0-py3-none-any.whl) into your project directory.
-You can verify the file against the [release checksum](https://github.com/hamsasoftware/oprindo-sdk-py/releases/download/v1.1.0/SHA256SUMS).
-Run the following command from that directory.
+Use Python 3.10 or later in a virtual environment. Install the
+[PyPI package](https://pypi.org/project/oprindo/1.1.0/) with the `c2pa` extra
+for local signing and verification.
 
 ```sh
-python -m pip install --upgrade "./oprindo-1.1.0-py3-none-any.whl[c2pa]"
+python -m pip install "oprindo[c2pa]==1.1.0"
 ```
 
-For hosted verification and evidence only, omit `[c2pa]`.
+Follow the [sandbox quickstart](https://oprindo.com/guide#sandbox-quickstart)
+for a test key, sample JPEG and script to sign, verify and find the evidence
+record. For hosted verification and evidence only, omit `[c2pa]`.
+
+### Alternative installation from a GitHub release
+
+[Download the 1.1.0 wheel](https://github.com/hamsasoftware/oprindo-sdk-py/releases/download/v1.1.0/oprindo-1.1.0-py3-none-any.whl)
+and verify it against the [GitHub release checksum](https://github.com/hamsasoftware/oprindo-sdk-py/releases/download/v1.1.0/SHA256SUMS).
+Run `python -m pip install "./oprindo-1.1.0-py3-none-any.whl[c2pa]"` from the
+download directory. The PyPI wheel has its own checksum on PyPI.
 
 ## Mark
 
